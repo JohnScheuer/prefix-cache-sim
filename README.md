@@ -1,5 +1,9 @@
 # prefix-cache-sim
 
+[![License: MIT](https://img.shields.io/badge/License-MIT-yellow.svg)](LICENSE)
+[![C++20](https://img.shields.io/badge/C%2B%2B-20-blue.svg)](https://en.cppreference.com/w/cpp/20)
+[![Python 3.10+](https://img.shields.io/badge/Python-3.10%2B-green.svg)](https://www.python.org/)
+
 Simulador de políticas de eviction para prefix KV-cache em servidores LLM.
 
 Stack: C++20 (core) · Python (análise/plots) · CMake + Ninja · WSL/VSCode
