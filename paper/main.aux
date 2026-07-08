@@ -1,0 +1,70 @@
+\relax 
+\providecommand\hyper@newdestlabel[2]{}
+\providecommand\HyField@AuxAddToFields[1]{}
+\providecommand\HyField@AuxAddToCoFields[2]{}
+\citation{kwon2023vllm}
+\citation{zheng2023sglang}
+\citation{kwon2023vllm}
+\citation{zheng2023sglang}
+\@writefile{toc}{\contentsline {section}{\numberline {1}Introduction}{1}{section.1}\protected@file@percent }
+\newlabel{sec:intro}{{1}{1}{Introduction}{section.1}{}}
+\citation{kwon2023vllm}
+\@writefile{toc}{\contentsline {section}{\numberline {2}Background}{2}{section.2}\protected@file@percent }
+\newlabel{sec:background}{{2}{2}{Background}{section.2}{}}
+\@writefile{toc}{\contentsline {paragraph}{KV-cache in transformer serving.}{2}{section*.1}\protected@file@percent }
+\@writefile{toc}{\contentsline {paragraph}{Prefix caching.}{2}{section*.2}\protected@file@percent }
+\@writefile{toc}{\contentsline {paragraph}{Eviction as a design decision.}{2}{section*.3}\protected@file@percent }
+\@writefile{toc}{\contentsline {section}{\numberline {3}The Simulator}{3}{section.3}\protected@file@percent }
+\newlabel{sec:simulator}{{3}{3}{The Simulator}{section.3}{}}
+\@writefile{toc}{\contentsline {paragraph}{Paged allocator.}{3}{section*.4}\protected@file@percent }
+\@writefile{toc}{\contentsline {paragraph}{RadixTree.}{3}{section*.5}\protected@file@percent }
+\@writefile{toc}{\contentsline {paragraph}{Eviction policies.}{3}{section*.6}\protected@file@percent }
+\@writefile{toc}{\contentsline {paragraph}{Request lifecycle.}{3}{section*.7}\protected@file@percent }
+\@writefile{toc}{\contentsline {paragraph}{Workload generation.}{3}{section*.8}\protected@file@percent }
+\@writefile{toc}{\contentsline {section}{\numberline {4}Findings}{3}{section.4}\protected@file@percent }
+\newlabel{sec:findings}{{4}{3}{Findings}{section.4}{}}
+\@writefile{toc}{\contentsline {subsection}{\numberline {4.1}Multi-turn workloads benefit 2.6$\times $ more from prefix caching}{3}{subsection.4.1}\protected@file@percent }
+\newlabel{sec:finding1}{{4.1}{3}{Multi-turn workloads benefit 2.6$\times $ more from prefix caching}{subsection.4.1}{}}
+\@writefile{lof}{\contentsline {figure}{\numberline {1}{\ignorespaces Multi-turn vs.\ single-turn workloads. (a) Partial hit rate saturates faster for multi-turn. (b) Cumulative prefill time saved is $2.64\times $ larger for multi-turn at cache saturation.}}{4}{figure.caption.9}\protected@file@percent }
+\providecommand*\caption@xref[2]{\@setref\relax\@undefined{#1}}
+\newlabel{fig:multi-vs-single}{{1}{4}{Multi-turn vs.\ single-turn workloads. (a) Partial hit rate saturates faster for multi-turn. (b) Cumulative prefill time saved is $2.64\times $ larger for multi-turn at cache saturation}{figure.caption.9}{}}
+\@writefile{toc}{\contentsline {subsection}{\numberline {4.2}LFU sustains 2$\times $ more prefixes than LRU}{4}{subsection.4.2}\protected@file@percent }
+\newlabel{sec:finding2}{{4.2}{4}{LFU sustains 2$\times $ more prefixes than LRU}{subsection.4.2}{}}
+\@writefile{toc}{\contentsline {subsection}{\numberline {4.3}The skew paradox: LFU wins most on uniform workloads}{4}{subsection.4.3}\protected@file@percent }
+\newlabel{sec:finding3}{{4.3}{4}{The skew paradox: LFU wins most on uniform workloads}{subsection.4.3}{}}
+\@writefile{lof}{\contentsline {figure}{\numberline {2}{\ignorespaces Partial hit rate as the number of distinct prefix groups grows. Dotted verticals mark theoretical cache capacity ($\lfloor \text  {cache}/\text  {pages\_per\_group} \rfloor $). In single-turn (a), LFU (dashed triangles) sustains high hit rates up to $\sim $$2\times $ the number of groups that LRU (solid circles) tolerates before collapse. In multi-turn (b), all policies degrade gracefully because savings come from intra-session reuse.}}{5}{figure.caption.10}\protected@file@percent }
+\newlabel{fig:collapse}{{2}{5}{Partial hit rate as the number of distinct prefix groups grows. Dotted verticals mark theoretical cache capacity ($\lfloor \text {cache}/\text {pages\_per\_group} \rfloor $). In single-turn (a), LFU (dashed triangles) sustains high hit rates up to $\sim $$2\times $ the number of groups that LRU (solid circles) tolerates before collapse. In multi-turn (b), all policies degrade gracefully because savings come from intra-session reuse}{figure.caption.10}{}}
+\@writefile{toc}{\contentsline {subsection}{\numberline {4.4}Size-aware eviction is a narrow-niche optimization}{5}{subsection.4.4}\protected@file@percent }
+\newlabel{sec:finding4}{{4.4}{5}{Size-aware eviction is a narrow-niche optimization}{subsection.4.4}{}}
+\citation{patel2024azurellm}
+\citation{kwon2023vllm}
+\citation{zheng2023sglang}
+\citation{oneil1993lruk}
+\citation{megiddo2003arc}
+\citation{megiddo2003arc}
+\@writefile{lof}{\contentsline {figure}{\numberline {3}{\ignorespaces The skew paradox. (a) Partial hit rate vs.\ Zipf skew exponent, at 20 prefix groups and cache=256 (oversubscription $\approx $ 1.25$\times $). (b) The LFU advantage (gap in pp) is inversely correlated with skew: $r = -0.95$ in single-turn and $r = -0.65$ in multi-turn. The peak occurs on \emph  {uniform} workloads, contradicting the intuition that LFU benefits from concentrated distributions.}}{6}{figure.caption.11}\protected@file@percent }
+\newlabel{fig:skew}{{3}{6}{The skew paradox. (a) Partial hit rate vs.\ Zipf skew exponent, at 20 prefix groups and cache=256 (oversubscription $\approx $ 1.25$\times $). (b) The LFU advantage (gap in pp) is inversely correlated with skew: $r = -0.95$ in single-turn and $r = -0.65$ in multi-turn. The peak occurs on \emph {uniform} workloads, contradicting the intuition that LFU benefits from concentrated distributions}{figure.caption.11}{}}
+\@writefile{toc}{\contentsline {section}{\numberline {5}Discussion}{6}{section.5}\protected@file@percent }
+\newlabel{sec:discussion}{{5}{6}{Discussion}{section.5}{}}
+\@writefile{toc}{\contentsline {paragraph}{TTFT impact.}{6}{section*.13}\protected@file@percent }
+\@writefile{toc}{\contentsline {paragraph}{Policy selection.}{6}{section*.14}\protected@file@percent }
+\@writefile{toc}{\contentsline {paragraph}{Limitations.}{6}{section*.15}\protected@file@percent }
+\@writefile{toc}{\contentsline {section}{\numberline {6}Related Work}{6}{section.6}\protected@file@percent }
+\newlabel{sec:related}{{6}{6}{Related Work}{section.6}{}}
+\@writefile{toc}{\contentsline {paragraph}{LLM serving systems.}{6}{section*.16}\protected@file@percent }
+\citation{gao2024cachedattention}
+\citation{gim2024promptcache}
+\bibcite{kwon2023vllm}{1}
+\bibcite{zheng2023sglang}{2}
+\bibcite{oneil1993lruk}{3}
+\@writefile{lof}{\contentsline {figure}{\numberline {4}{\ignorespaces Size-LRU tuning across $\alpha \in [0.1, 500]$, three cache sizes, both workload modes. LRU (dashed) and LFU (dotted) baselines are shown per panel. Size-LRU beats both baselines only in a single regime: single-turn, cache=256, $\alpha =5$ (green circle), yielding $+3.7$~pp over LFU.}}{7}{figure.caption.12}\protected@file@percent }
+\newlabel{fig:sizelru}{{4}{7}{Size-LRU tuning across $\alpha \in [0.1, 500]$, three cache sizes, both workload modes. LRU (dashed) and LFU (dotted) baselines are shown per panel. Size-LRU beats both baselines only in a single regime: single-turn, cache=256, $\alpha =5$ (green circle), yielding $+3.7$~pp over LFU}{figure.caption.12}{}}
+\@writefile{toc}{\contentsline {paragraph}{Cache eviction.}{7}{section*.17}\protected@file@percent }
+\@writefile{toc}{\contentsline {paragraph}{Prefix caching in inference.}{7}{section*.18}\protected@file@percent }
+\@writefile{toc}{\contentsline {section}{\numberline {7}Conclusion}{7}{section.7}\protected@file@percent }
+\newlabel{sec:conclusion}{{7}{7}{Conclusion}{section.7}{}}
+\bibcite{megiddo2003arc}{4}
+\bibcite{patel2024azurellm}{5}
+\bibcite{gao2024cachedattention}{6}
+\bibcite{gim2024promptcache}{7}
+\gdef \@abspage@last{8}

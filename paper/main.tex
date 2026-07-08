@@ -1,0 +1,559 @@
+\documentclass[11pt,a4paper]{article}
+
+% ── Packages ────────────────────────────────────────────
+\usepackage[utf8]{inputenc}
+\usepackage[T1]{fontenc}
+\usepackage{lmodern}
+\usepackage[margin=1in]{geometry}
+\usepackage{graphicx}
+\usepackage{booktabs}
+\usepackage{amsmath}
+\usepackage{amssymb}
+\usepackage{hyperref}
+\usepackage{xcolor}
+\usepackage{caption}
+\usepackage{subcaption}
+\usepackage{url}
+\usepackage{microtype}
+
+\hypersetup{
+    colorlinks=true,
+    linkcolor=blue!60!black,
+    citecolor=blue!60!black,
+    urlcolor=blue!60!black,
+}
+
+% ── Custom commands ─────────────────────────────────────
+\newcommand{\policy}[1]{\textsc{#1}}
+\newcommand{\finding}[1]{\textbf{#1}}
+
+% ── Title ───────────────────────────────────────────────
+\title{\textbf{Prefix Cache Eviction under Diverse Workloads:\\
+A Simulation Study of LLM Serving Systems}}
+\author{João Felipe De Souza\\
+\small \texttt{https://github.com/JohnScheuer/prefix-cache-sim}}
+\date{}
+
+\begin{document}
+\maketitle
+
+% ═══════════════════════════════════════════════════════
+\begin{abstract}
+Modern LLM serving systems such as vLLM and SGLang reuse KV-cache pages
+across requests that share prompt prefixes, reducing prefill latency
+from $\mathcal{O}(n^2)$ to near-zero for cached tokens.
+The choice of eviction policy for this prefix cache determines how well
+this optimization scales under real workloads, yet the design space
+remains underexplored.
+We present \emph{prefix-cache-sim}, an event-driven simulator that
+implements a RadixTree-based prefix cache with pluggable eviction
+policies (LRU, LFU, FIFO, and a size-aware LRU variant), and use it
+to answer four questions about how workload characteristics interact
+with policy choice.
+Across 320+ configurations we find that
+(i)~prefix caching is $2.6\times$ more effective in multi-turn
+    conversational workloads than in single-turn workloads,
+(ii)~LFU sustains $2\times$ more distinct prefixes than LRU before
+    hit-rate collapses,
+(iii)~counterintuitively, the LFU advantage is
+    \emph{inversely} correlated with skew ($r=-0.95$),
+    peaking at $+31$~pp on uniform workloads, and
+(iv)~size-aware eviction helps only in a narrow niche.
+These results argue for adaptive policy selection informed by workload
+diversity rather than a single fixed default.
+\end{abstract}
+
+% ═══════════════════════════════════════════════════════
+\section{Introduction}
+\label{sec:intro}
+
+Serving large language models (LLMs) at scale is dominated by two
+distinct compute phases: \emph{prefill}, which processes the entire
+prompt in parallel to build the KV-cache, and \emph{decode}, which
+generates tokens autoregressively.
+Prefill cost scales quadratically with prompt length, and for typical
+production workloads it accounts for the majority of end-to-end latency
+in the first-token phase~\cite{kwon2023vllm,zheng2023sglang}.
+
+A key observation exploited by recent serving systems is that many
+requests share prompt prefixes: multi-turn conversations extend a
+common history, agent frameworks reuse tool descriptions, and
+few-shot prompts share example blocks.
+By caching KV pages of previously seen prefixes and reusing them
+across requests, systems such as vLLM~\cite{kwon2023vllm} and
+SGLang's RadixAttention~\cite{zheng2023sglang} eliminate prefill
+computation for the cached portion, reducing time-to-first-token
+(TTFT) substantially.
+
+The prefix cache is a shared resource of bounded size, so an
+\emph{eviction policy} decides which prefixes to retain when capacity
+is exhausted.
+Existing systems typically use LRU as a default without justification,
+inheriting a choice from traditional CPU cache literature.
+However, LLM prefix caches differ from CPU caches in ways that may
+invalidate this default: entries are large and variable in size,
+access patterns are workload-dependent, and the cost of a miss is
+proportional to prefix length rather than uniform.
+
+This paper explores the design space of prefix cache eviction policies
+through simulation.
+We built \emph{prefix-cache-sim}, an open-source event-driven simulator
+that models the KV-cache as a paged allocator over a RadixTree of
+prefixes, and used it to answer four research questions:
+
+\begin{enumerate}
+\item[\textbf{RQ1.}] How much does prefix caching benefit different
+      workload types (single-turn requests vs.\ multi-turn conversations)?
+\item[\textbf{RQ2.}] How does eviction policy affect hit rate as the
+      number of distinct prefixes grows beyond cache capacity?
+\item[\textbf{RQ3.}] How does the distribution of prefix popularity
+      (Zipf skew) interact with policy choice?
+\item[\textbf{RQ4.}] Does size-aware eviction improve on standard LRU?
+\end{enumerate}
+
+Our contributions are:
+\begin{itemize}
+\item An open-source simulator ($\sim$2500 LoC in C++20 and Python)
+      that faithfully models paged KV-cache allocation, partial hits,
+      and four eviction policies.
+\item Four quantitative findings, each supported by a large parameter
+      sweep (28 to 84 configurations), that together suggest
+      \emph{policy choice matters primarily under capacity pressure and
+      on non-skewed workloads}.
+\item A counterintuitive result---the \emph{skew paradox}---showing
+      that LFU's advantage over LRU peaks on uniform workloads
+      (a phenomenon opposite to conventional wisdom on Zipf-friendly
+      caching), which we explain via temporal-signal analysis.
+\end{itemize}
+
+Section~\ref{sec:background} reviews prefix caching in LLM serving.
+Section~\ref{sec:simulator} describes the simulator architecture.
+Section~\ref{sec:findings} presents the four findings.
+Section~\ref{sec:discussion} discusses implications and limitations.
+Sections~\ref{sec:related} and~\ref{sec:conclusion} close.
+
+% ═══════════════════════════════════════════════════════
+\section{Background}
+\label{sec:background}
+
+\paragraph{KV-cache in transformer serving.}
+When an LLM processes a prompt of $n$ tokens, each transformer layer
+computes key and value tensors of shape $(n, d_{\text{head}})$ per
+attention head.
+During autoregressive decoding, these tensors must remain in memory
+so that new tokens can attend to prior positions.
+The aggregate storage---called the KV-cache---is typically the
+dominant memory consumer in an LLM server, often exceeding
+model weights by an order of magnitude at moderate batch sizes.
+
+To manage this memory efficiently, systems such as
+vLLM~\cite{kwon2023vllm} organize the KV-cache into fixed-size
+\emph{pages} (e.g., 16 tokens per page) allocated from a shared pool.
+Each sequence maintains a block table mapping its logical page indices
+to physical pages, decoupling logical layout from physical placement.
+
+\paragraph{Prefix caching.}
+The core insight is that KV pages depend only on the token sequence
+prefix that produced them: two requests sharing the first $k$ tokens
+have identical KV pages for those tokens.
+Prefix caching retains these pages after a request completes and
+allows subsequent requests to reuse them, skipping the corresponding
+prefill computation.
+
+The lookup structure is typically a radix tree over token IDs, where
+each node holds a segment of tokens and the associated KV pages.
+A new request traverses the tree greedily, matching as many tokens as
+possible, and only recomputes the uncached suffix.
+
+\paragraph{Eviction as a design decision.}
+When the prefix cache exceeds its budget, some entries must be
+evicted.
+This decision is nontrivial for three reasons: (i) entries are
+large (tens of pages) and heterogeneous in size,
+(ii) recomputing an evicted prefix costs $\mathcal{O}(k^2)$ FLOPs for
+$k$ tokens, so evicting a long prefix is expensive, and
+(iii) real workloads exhibit both temporal locality (bursts of
+follow-up turns) and skewed popularity (a few system prompts dominate).
+We compare four policies: LRU (recency), LFU (frequency),
+FIFO (insertion order), and Size-aware LRU
+($\text{score} = \text{last\_access} + \alpha \cdot \text{page\_count}$).
+
+% ═══════════════════════════════════════════════════════
+\section{The Simulator}
+\label{sec:simulator}
+
+\emph{prefix-cache-sim} is an event-driven simulator that models the
+prefix cache in isolation from GPU compute.
+Time advances in discrete ticks (default 100~\textmu s per tick).
+The main components are:
+
+\paragraph{Paged allocator.}
+A pool of \texttt{total\_pages} physical pages managed as a shuffled
+free list.
+Fragmentation is measured as pages outside the largest contiguous
+free run.
+Allocations return random free pages, capturing the placement
+uncertainty of a real GPU allocator.
+
+\paragraph{RadixTree.}
+Each node stores a token segment, its physical KV pages, and metadata
+for eviction policies (last-access tick, access count, insertion tick).
+Lookup traverses the tree, matching tokens against segments; when a
+segment matches only a prefix, the node is \emph{split} to expose the
+matched portion for reuse.
+Partial hits are supported: the query returns the number of matched
+tokens, and only the suffix requires computation.
+
+\paragraph{Eviction policies.}
+All four policies operate on leaf nodes.
+LRU evicts the node with smallest last-access tick;
+LFU evicts the node with smallest access count (with LRU tie-break);
+FIFO evicts the node with smallest insertion tick;
+Size-LRU uses the score above with tunable $\alpha$.
+
+\paragraph{Request lifecycle.}
+Each tick, the simulator (i) enqueues arriving requests,
+(ii) admits requests up to \texttt{max\_active\_seqs},
+(iii) performs prefix lookup and updates access metadata,
+(iv) inserts the new portion of the prompt into the cache
+(evicting if needed), (v) computes prefill cost as
+$\mathcal{O}((n - k)^2)$ for uncached suffix of length $n - k$, and
+(vi) decrements remaining decode tokens for active sequences.
+
+\paragraph{Workload generation.}
+A Python generator produces two workload types.
+\emph{Single-turn} workloads mix three request classes with tunable
+ratios: \texttt{repeat} (identical to a canonical prompt, enabling
+full hits), \texttt{shared} (system prefix + unique suffix, enabling
+partial hits), and \texttt{unique} (no shared content, always miss).
+\emph{Multi-turn} workloads simulate conversational sessions where
+each turn extends the previous turn's context; token IDs are generated
+deterministically so that turn $k$ of session $s$ produces the same
+prefix as turn $k{-}1$ of the same session.
+Prefix group popularity follows a Zipf distribution with tunable skew.
+
+% ═══════════════════════════════════════════════════════
+\section{Findings}
+\label{sec:findings}
+
+We present four findings, each supported by a parameter sweep.
+Unless noted otherwise, experiments use
+\texttt{prefix\_length}=128, \texttt{tokens\_per\_page}=16,
+\texttt{total\_pages}=4096, and \texttt{gpu\_tflops}=312
+(A100 BF16 equivalent).
+
+% ─────────────────────────────────────
+\subsection{Multi-turn workloads benefit 2.6$\times$ more from prefix caching}
+\label{sec:finding1}
+
+\begin{figure}[t]
+    \centering
+    \includegraphics[width=\linewidth]{figures/f1_multi_vs_single.pdf}
+    \caption{Multi-turn vs.\ single-turn workloads.
+    (a) Partial hit rate saturates faster for multi-turn.
+    (b) Cumulative prefill time saved is $2.64\times$ larger for
+    multi-turn at cache saturation.}
+    \label{fig:multi-vs-single}
+\end{figure}
+
+Figure~\ref{fig:multi-vs-single} compares the two workload types
+across a sweep of cache sizes (LFU policy, 268 requests each).
+At saturation (cache$\geq$2000 pages), multi-turn achieves 98.1\%
+partial hit rate vs.\ 76.1\% for single-turn, and total prefill
+time saved is $2.64\times$ larger for multi-turn.
+
+The mechanism is straightforward: in multi-turn, each session's turn
+$k$ shares its entire prefix (system prompt + prior user/assistant
+messages) with turn $k{-}1$ of the same session.
+This intra-session reuse dominates the savings; the choice of system
+prompt shared \emph{between} sessions matters much less.
+This finding validates the design of production systems like SGLang
+that explicitly target multi-turn traffic.
+
+\finding{Implication:} evaluating prefix cache designs on single-turn
+benchmarks systematically underestimates their real-world benefit.
+
+% ─────────────────────────────────────
+\subsection{LFU sustains 2$\times$ more prefixes than LRU}
+\label{sec:finding2}
+
+\begin{figure}[t]
+    \centering
+    \includegraphics[width=\linewidth]{figures/f2_collapse.pdf}
+    \caption{Partial hit rate as the number of distinct prefix groups
+    grows.
+    Dotted verticals mark theoretical cache capacity
+    ($\lfloor \text{cache}/\text{pages\_per\_group} \rfloor$).
+    In single-turn (a), LFU (dashed triangles) sustains high hit rates
+    up to $\sim$$2\times$ the number of groups that LRU (solid circles)
+    tolerates before collapse.
+    In multi-turn (b), all policies degrade gracefully because
+    savings come from intra-session reuse.}
+    \label{fig:collapse}
+\end{figure}
+
+Figure~\ref{fig:collapse} shows partial hit rate as we vary the number
+of distinct prefix groups from 1 to 80, at three cache sizes.
+We define \emph{collapse} as the point where partial hit rate falls
+below 90\% of the value at $n_{\text{groups}}=1$.
+
+For single-turn workloads (Fig.~\ref{fig:collapse}a):
+\begin{center}
+\begin{tabular}{@{}rrrr@{}}
+\toprule
+Cache & Theory & LRU collapse & LFU collapse \\
+\midrule
+128 & 16 & 10 & 20 \\
+256 & 32 & 20 & 40 \\
+512 & 64 & 40 & 80 \\
+\bottomrule
+\end{tabular}
+\end{center}
+
+LFU tolerates approximately $2\times$ more distinct prefixes than LRU
+across all cache sizes.
+Notably, LFU also \emph{exceeds} the theoretical capacity: the cache
+can nominally hold $\lfloor \text{cache}/8 \rfloor$ system prefixes,
+but LFU maintains 90\% hit rate up to $\sim$1.25$\times$ that capacity.
+This is because Zipf-distributed traffic concentrates most requests on
+a small hotset, and LFU can identify and retain it even when total
+diversity exceeds capacity.
+
+For multi-turn workloads (Fig.~\ref{fig:collapse}b), all policies
+degrade only mildly with increasing group count.
+Even with 80 groups and cache=128, partial hit rate stays above 80\%,
+because turn-to-turn reuse within a session dominates over inter-session
+sharing of system prompts.
+
+\finding{Implication:} switching from LRU to LFU is equivalent to
+doubling the cache size for single-turn workloads near capacity.
+
+% ─────────────────────────────────────
+\subsection{The skew paradox: LFU wins most on uniform workloads}
+\label{sec:finding3}
+
+\begin{figure}[t]
+    \centering
+    \includegraphics[width=\linewidth]{figures/f3_skew_paradox.pdf}
+    \caption{The skew paradox.
+    (a) Partial hit rate vs.\ Zipf skew exponent, at 20 prefix groups
+    and cache=256 (oversubscription $\approx$ 1.25$\times$).
+    (b) The LFU advantage (gap in pp) is inversely correlated with skew:
+    $r = -0.95$ in single-turn and $r = -0.65$ in multi-turn.
+    The peak occurs on \emph{uniform} workloads, contradicting the
+    intuition that LFU benefits from concentrated distributions.}
+    \label{fig:skew}
+\end{figure}
+
+We hypothesized that LFU's advantage over LRU would grow with skew,
+since skewed workloads have a clearer hotset for frequency-based
+policies to identify.
+Figure~\ref{fig:skew} refutes this hypothesis strongly.
+
+The correlation between skew and the LFU$-$LRU gap is
+$r = -0.95$ in single-turn and $r = -0.65$ in multi-turn.
+The maximum LFU advantage is $+31.3$~pp at $\text{skew}=0$
+(uniform workload), and it monotonically decreases to $+4.1$~pp at
+$\text{skew}=2.0$ (highly concentrated).
+
+The mechanism is that skew alters what LRU can perceive.
+Under high skew, the dominant group ($\sim$63\% of traffic at
+skew=2.0) is accessed so frequently that its temporal-recency signal
+is unambiguous---LRU keeps it in cache without needing to count.
+Under uniform workload, no group is temporally distinguished, so
+LRU behaves near-randomly, evicting whatever happened not to be
+touched most recently.
+LFU, in contrast, integrates access counts over a longer window and
+retains the effective hotset regardless of temporal noise.
+
+A secondary observation: LFU sustains 82\% partial hit rate even
+under a perfectly uniform workload with oversubscription $=0.62\times$
+(single-turn, skew=0, cache=256).
+This shows that count-based eviction remains effective without
+any natural hotset structure.
+
+\finding{Implication:} the common practice of tuning caches for
+Zipf-distributed benchmarks systematically \emph{underestimates}
+LFU's benefit; the improvement transfers most strongly to uniform
+adversarial workloads where LRU degrades sharply.
+
+% ─────────────────────────────────────
+\subsection{Size-aware eviction is a narrow-niche optimization}
+\label{sec:finding4}
+
+\begin{figure}[t]
+    \centering
+    \includegraphics[width=\linewidth]{figures/f4_sizelru_alpha.pdf}
+    \caption{Size-LRU tuning across $\alpha \in [0.1, 500]$, three cache
+    sizes, both workload modes.
+    LRU (dashed) and LFU (dotted) baselines are shown per panel.
+    Size-LRU beats both baselines only in a single regime:
+    single-turn, cache=256, $\alpha=5$ (green circle),
+    yielding $+3.7$~pp over LFU.}
+    \label{fig:sizelru}
+\end{figure}
+
+Motivated by the intuition that evicting large prefixes wastes future
+recomputation opportunity, we tested Size-LRU with 11 values of
+$\alpha$ from 0.1 to 500 across 3 cache sizes and both modes
+(66 configurations).
+Figure~\ref{fig:sizelru} summarizes the sweep.
+
+Size-LRU beats both LRU and LFU in exactly one configuration:
+single-turn, cache=256, $\alpha=5$, achieving 81.0\% partial hit rate
+(+1.5~pp over LRU, +3.7~pp over LFU).
+In all other regimes it matches or underperforms one of the
+baselines, and with $\alpha \geq 100$ it collapses hit rate in
+single-turn small-cache configurations (down to 41\% at $\alpha=500$,
+vs.\ 55\% for LRU).
+
+The winning regime coincides with workloads where prefix sizes vary
+substantially (single-turn prompts range from 128 to $\sim$400 tokens,
+i.e., 8 to 25 pages) and cache pressure is moderate.
+Under these conditions, mild size-awareness ($\alpha=5$) protects
+short shared prefixes without blocking new insertions.
+Multi-turn workloads have uniformly large nodes (all grow together
+with session history), so $\alpha$ cannot discriminate.
+Small-cache single-turn workloads are so pressure-limited that any
+protection of large nodes starves new admissions.
+
+\finding{Implication:} size-aware eviction is not a robust default.
+When adopted, $\alpha$ requires per-workload tuning; naive high values
+degrade the common case.
+
+% ═══════════════════════════════════════════════════════
+\section{Discussion}
+\label{sec:discussion}
+
+\paragraph{TTFT impact.}
+The findings translate to end-user latency.
+On our reference workload (268 requests, cache=256), prefix caching
+reduces P95 time-to-first-token by 22\% in multi-turn
+(0.272~ms $\to$ 0.212~ms) and 14\% in single-turn
+(2.30~ms $\to$ 1.97~ms).
+Multi-turn TTFT is $\sim$10$\times$ smaller than single-turn in
+absolute terms because effective prompt length per turn is shorter.
+Under contention (not modeled here), these gains would compound with
+queue delay reductions.
+
+\paragraph{Policy selection.}
+Combining the four findings suggests a workload-adaptive rule:
+\begin{itemize}
+\item If the workload is multi-turn or the cache is large relative to
+      distinct prefixes, policy choice is nearly irrelevant.
+\item If the workload is single-turn with capacity pressure,
+      LFU is the safest default and can yield up to +31~pp partial
+      hit rate over LRU.
+\item Size-LRU with $\alpha=5$ can offer a small additional gain
+      in single-turn workloads with moderate cache pressure and
+      variable prompt sizes, but requires validation per deployment.
+\end{itemize}
+
+\paragraph{Limitations.}
+Our simulator abstracts GPU compute as an $\mathcal{O}(n^2)$ cost
+model rather than executing actual transformer forward passes.
+This is adequate for reasoning about cache behavior in isolation but
+may under-model interactions with batching, tensor parallelism, and
+memory bandwidth pressure.
+We do not model preemption or eviction of active sequences under
+memory pressure, focusing exclusively on the prefix cache subsystem.
+Trace-driven evaluation on production workloads (e.g., Azure LLM
+traces~\cite{patel2024azurellm} if such were public) remains future
+work.
+
+% ═══════════════════════════════════════════════════════
+\section{Related Work}
+\label{sec:related}
+
+\paragraph{LLM serving systems.}
+vLLM~\cite{kwon2023vllm} introduced paged attention, treating KV-cache
+as a virtual memory system with 16-token pages.
+SGLang~\cite{zheng2023sglang} added RadixAttention, extending paged
+attention with a radix tree over token prefixes and LRU eviction.
+Our work is directly motivated by these systems and provides an
+experimental framework for evaluating their eviction policy choices.
+
+\paragraph{Cache eviction.}
+The LRU vs.\ LFU debate has a long history in CPU and web caching
+literature~\cite{oneil1993lruk,megiddo2003arc}.
+Adaptive replacement (ARC)~\cite{megiddo2003arc} and its variants
+balance recency and frequency dynamically, and would be a natural
+next comparison for LLM prefix caches.
+Our finding that LFU's advantage \emph{decreases} with skew is, to
+our knowledge, unreported in the CPU/web literature, likely because
+those workloads rarely present as uniform.
+
+\paragraph{Prefix caching in inference.}
+Beyond vLLM and SGLang, systems such as
+CachedAttention~\cite{gao2024cachedattention} and Prompt
+Cache~\cite{gim2024promptcache} explore prefix reuse for multi-tenant
+serving and offline batch inference respectively.
+These focus on hit-rate improvement via smarter matching (tokenizer
+alignment, chunked prefixes) rather than eviction policy design.
+
+% ═══════════════════════════════════════════════════════
+\section{Conclusion}
+\label{sec:conclusion}
+
+We built an open-source simulator to systematically explore prefix
+cache eviction in LLM serving.
+Four findings emerge:
+prefix caching is $2.6\times$ more effective in multi-turn workloads;
+LFU tolerates $2\times$ more prefix diversity than LRU at capacity;
+LFU's advantage is \emph{inverse} to workload skew, peaking at
++31~pp on uniform distributions; and
+size-aware eviction offers only narrow-niche gains.
+The most actionable takeaway is that current systems' default of LRU
+leaves substantial performance on the table---especially for
+single-turn workloads under capacity pressure or with uniform
+distributions.
+We release the simulator, workload generator, and all sweep scripts
+as open source to enable reproduction and extension.
+
+% ═══════════════════════════════════════════════════════
+\begin{thebibliography}{9}
+
+\bibitem{kwon2023vllm}
+Woosuk Kwon, Zhuohan Li, Siyuan Zhuang, et al.
+\textit{Efficient Memory Management for Large Language Model Serving
+with PagedAttention}.
+SOSP 2023.
+
+\bibitem{zheng2023sglang}
+Lianmin Zheng, Liangsheng Yin, Zhiqiang Xie, et al.
+\textit{SGLang: Efficient Execution of Structured Language Model
+Programs}.
+NeurIPS 2024.
+
+\bibitem{oneil1993lruk}
+Elizabeth J.\ O'Neil, Patrick E.\ O'Neil, and Gerhard Weikum.
+\textit{The LRU-K Page Replacement Algorithm for Database Disk
+Buffering}.
+SIGMOD 1993.
+
+\bibitem{megiddo2003arc}
+Nimrod Megiddo and Dharmendra S.\ Modha.
+\textit{ARC: A Self-Tuning, Low Overhead Replacement Cache}.
+FAST 2003.
+
+\bibitem{patel2024azurellm}
+Pratyush Patel, Esha Choukse, Chaojie Zhang, et al.
+\textit{Splitwise: Efficient Generative LLM Inference Using Phase
+Splitting}.
+ISCA 2024.
+
+\bibitem{gao2024cachedattention}
+Bin Gao, Zhuomin He, Puru Sharma, et al.
+\textit{Cost-Efficient Large Language Model Serving for Multi-turn
+Conversations with CachedAttention}.
+USENIX ATC 2024.
+
+\bibitem{gim2024promptcache}
+In Gim, Guojun Chen, Seung-seob Lee, et al.
+\textit{Prompt Cache: Modular Attention Reuse for Low-Latency
+Inference}.
+MLSys 2024.
+
+\end{thebibliography}
+
+\end{document}
