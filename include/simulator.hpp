@@ -23,6 +23,7 @@ struct PrefixSimConfig {
     double      flops_per_token    = 2.0e6;
     int32_t     cache_max_pages    = 512;
     std::string eviction_policy    = "LRU";
+    double      size_lru_alpha     = 5.0;   // ← novo
     uint64_t    seed               = 42;
 };
 

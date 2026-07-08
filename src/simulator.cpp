@@ -13,11 +13,11 @@ struct ActiveSeq {
     std::vector<int32_t> page_list;
 };
 
-static std::unique_ptr<IEvictionPolicy> make_policy(const std::string& name) {
+static std::unique_ptr<IEvictionPolicy> make_policy(const std::string& name, double alpha) {
     if (name == "LRU")     return std::make_unique<LRUEviction>();
     if (name == "LFU")     return std::make_unique<LFUEviction>();
     if (name == "FIFO")    return std::make_unique<FIFOEviction>();
-    if (name == "SizeLRU") return std::make_unique<SizeLRUEviction>();
+    if (name == "SizeLRU") return std::make_unique<SizeLRUEviction>(alpha);
     return std::make_unique<LRUEviction>();
 }
 
@@ -38,7 +38,7 @@ PrefixSimSummary run_prefix_sim(
 {
     PageAllocator alloc(cfg.total_pages, cfg.page_bytes, cfg.seed);
     RadixTree     tree(cfg.tokens_per_page);
-    auto          policy = make_policy(cfg.eviction_policy);
+    auto          policy = make_policy(cfg.eviction_policy, cfg.size_lru_alpha);
 
     PrefixSimSummary   summary;
     std::deque<size_t> queue;

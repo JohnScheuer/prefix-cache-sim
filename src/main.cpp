@@ -280,7 +280,8 @@ int main(int argc, char** argv) {
 "  --n-prefix-groups N     [5]\n"
 "  --user-msg-tokens N     [32] (fallback for multi-turn)\n"
 "  --shared-ratio F        [0.7] (fallback for traces without cls)\n"
-"  --seed N                [42]\n";
+"  --seed N                [42]\n"
+"  --size-lru-alpha F      [100.0] (SizeLRU: peso do page_count no score)\n";
         return 0;
     }
 
@@ -299,6 +300,7 @@ int main(int argc, char** argv) {
     cfg.flops_per_token   = std::stod  (get_arg(argc, argv, "--flops-per-token", "2e6"));
     cfg.eviction_policy   = get_arg(argc, argv, "--strategy", "LRU");
     cfg.seed              = std::stoull(get_arg(argc, argv, "--seed",            "42"));
+    cfg.size_lru_alpha    = std::stod  (get_arg(argc, argv, "--size-lru-alpha",  "100.0"));
 
     int32_t prefix_length   = std::stoi(get_arg(argc, argv, "--prefix-length",     "128"));
     int32_t n_groups        = std::stoi(get_arg(argc, argv, "--n-prefix-groups",   "5"));
