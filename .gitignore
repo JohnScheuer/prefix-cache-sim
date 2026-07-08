@@ -1,0 +1,7 @@
+build/
+.venv/
+results/
+plots/output/
+__pycache__/
+*.pyc
+compile_commands.json
