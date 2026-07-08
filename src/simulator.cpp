@@ -8,9 +8,17 @@
 struct ActiveSeq {
     int64_t              seq_id;
     int32_t              remaining_gen;
+    int32_t              orig_gen;
     double               prefill_time_s;
-    int64_t              start_tick;
+    int64_t              arrival_tick;
+    int64_t              start_tick;   // admission tick
     std::vector<int32_t> page_list;
+    // For per-request latency tracking:
+    std::string          cls;
+    int32_t              prompt_tokens;
+    int32_t              matched_tokens;
+    bool                 full_hit;
+    bool                 partial_hit;
 };
 
 static std::unique_ptr<IEvictionPolicy> make_policy(const std::string& name, double alpha) {
@@ -128,8 +136,15 @@ PrefixSimSummary run_prefix_sim(
             ActiveSeq seq;
             seq.seq_id         = static_cast<int64_t>(ri);
             seq.remaining_gen  = req.gen_tokens;
+            seq.orig_gen       = req.gen_tokens;
             seq.prefill_time_s = prefill_s;
+            seq.arrival_tick   = req.arrival_tick;
             seq.start_tick     = tick;
+            seq.cls            = req.cls;
+            seq.prompt_tokens  = static_cast<int32_t>(req.prompt_tokens.size());
+            seq.matched_tokens = lkp.matched_tokens;
+            seq.full_hit       = lkp.is_full_hit;
+            seq.partial_hit    = (!lkp.is_full_hit && lkp.matched_tokens > 0);
             auto p = alloc.alloc_page(seq.seq_id, 0);
             if (p) seq.page_list.push_back(*p);
             active.push_back(std::move(seq));
@@ -141,7 +156,29 @@ PrefixSimSummary run_prefix_sim(
             if (it->remaining_gen <= 0) {
                 double decode_s = static_cast<double>(tick - it->start_tick + 1)
                                   * cfg.base_tick_seconds;
-                summary.latencies_s.push_back(it->prefill_time_s + decode_s);
+                double total = it->prefill_time_s + decode_s;
+                summary.latencies_s.push_back(total);
+
+                // Per-request latency
+                PrefixRequestLatency lat;
+                lat.request_idx     = it->seq_id;
+                lat.cls             = it->cls;
+                lat.queue_delay_s   = static_cast<double>(it->start_tick - it->arrival_tick)
+                                      * cfg.base_tick_seconds;
+                lat.prefill_time_s  = it->prefill_time_s;
+                // TTFT = queue + prefill + 1 tick (first token decode)
+                lat.ttft_s          = lat.queue_delay_s + it->prefill_time_s
+                                      + cfg.base_tick_seconds;
+                lat.total_latency_s = static_cast<double>(tick - it->arrival_tick + 1)
+                                      * cfg.base_tick_seconds
+                                      + it->prefill_time_s;
+                lat.prompt_tokens   = it->prompt_tokens;
+                lat.gen_tokens      = it->orig_gen;
+                lat.matched_tokens  = it->matched_tokens;
+                lat.full_hit        = it->full_hit;
+                lat.partial_hit     = it->partial_hit;
+                summary.per_request.push_back(std::move(lat));
+
                 for (int32_t phys : it->page_list) alloc.free_page(phys);
                 it = active.erase(it);
             } else { ++it; }

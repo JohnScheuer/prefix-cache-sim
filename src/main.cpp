@@ -260,6 +260,24 @@ static void write_timeseries(const std::string& path,
 
 // ── Main ──────────────────────────────────────────────────
 
+static void write_latencies(const std::string& path,
+                             const std::vector<PrefixRequestLatency>& lats)
+{
+    std::ofstream f(path);
+    f << "request_idx,cls,ttft_s,queue_delay_s,prefill_time_s,"
+         "total_latency_s,prompt_tokens,gen_tokens,matched_tokens,"
+         "full_hit,partial_hit\n";
+    for (const auto& l : lats) {
+        f << l.request_idx << "," << l.cls << ","
+          << std::scientific << std::setprecision(6)
+          << l.ttft_s << "," << l.queue_delay_s << ","
+          << l.prefill_time_s << "," << l.total_latency_s << ","
+          << l.prompt_tokens << "," << l.gen_tokens << ","
+          << l.matched_tokens << ","
+          << (l.full_hit ? 1 : 0) << "," << (l.partial_hit ? 1 : 0) << "\n";
+    }
+}
+
 int main(int argc, char** argv) {
     if (has_flag(argc, argv, "--help") || has_flag(argc, argv, "-h")) {
         std::cout <<
@@ -334,6 +352,7 @@ int main(int argc, char** argv) {
 
     write_summary   (out_pfx + "_summary.csv",    summary, cfg);
     write_timeseries(out_pfx + "_timeseries.csv", ts);
+    write_latencies (out_pfx + "_latencies.csv",  summary.per_request);
 
     std::cout << "=== Done ===\n"
               << "  total_requests  " << summary.total_requests << "\n"

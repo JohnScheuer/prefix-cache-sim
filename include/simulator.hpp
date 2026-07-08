@@ -23,8 +23,23 @@ struct PrefixSimConfig {
     double      flops_per_token    = 2.0e6;
     int32_t     cache_max_pages    = 512;
     std::string eviction_policy    = "LRU";
-    double      size_lru_alpha     = 5.0;   // ← novo
+    double      size_lru_alpha     = 5.0;
     uint64_t    seed               = 42;
+};
+
+// Per-request latency breakdown (must be declared before PrefixSimSummary)
+struct PrefixRequestLatency {
+    int64_t     request_idx;
+    std::string cls;
+    double      ttft_s;              // arrival → first token
+    double      queue_delay_s;       // arrival → admission
+    double      prefill_time_s;      // prefill computation
+    double      total_latency_s;     // arrival → last token
+    int32_t     prompt_tokens;
+    int32_t     gen_tokens;
+    int32_t     matched_tokens;      // from cache
+    bool        full_hit;
+    bool        partial_hit;
 };
 
 struct PrefixSimSummary {
@@ -43,6 +58,8 @@ struct PrefixSimSummary {
     double  p50_s = 0.0;
     double  p95_s = 0.0;
     double  p99_s = 0.0;
+    // Per-request breakdown for TTFT analysis
+    std::vector<PrefixRequestLatency> per_request;
 };
 
 struct PrefixTimeSeriesRow {
